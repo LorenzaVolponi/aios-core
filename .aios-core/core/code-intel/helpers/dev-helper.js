@@ -2,43 +2,67 @@
 
 const { getEnricher, getClient, isCodeIntelAvailable } = require('../index');
 
-// Risk level thresholds based on blast radius (reference count)
+// Limiares de nível de risco baseados no raio de explosão (contagem de referências)
 const RISK_THRESHOLDS = {
-  LOW_MAX: 4,       // 0-4 refs = LOW
-  MEDIUM_MAX: 15,   // 5-15 refs = MEDIUM
-                     // >15 refs = HIGH
+  LOW_MAX: 4,       // 0-4 refs = BAIXO
+  MEDIUM_MAX: 15,   // 5-15 refs = MÉDIO
+                     // >15 refs = ALTO
 };
 
-// Minimum references to suggest REUSE (>threshold = REUSE, <=threshold = ADAPT)
+// Mínimo de referências para sugerir REUTILIZAÇÃO
 const REUSE_MIN_REFS = 2;
 
 /**
- * DevHelper — Code intelligence helper for @dev agent tasks.
+ * Helper interno para log seguro (evita crashes em ambientes restritos)
+ * MELHORIA: Adicionado para que erros não passem silenciosamente.
+ */
+function _logWarning(operation, error) {
+  console.warn(`[DevHelper] Alerta em ${operation}: ${error.message || error}`);
+}
+
+/**
+ * Helper para extrair dica de símbolo do nome do arquivo.
+ * MELHORIA: Busca mais inteligente.
+ */
+function _extractSymbolHint(fileName) {
+  if (!fileName) return null;
+  const base = fileName.replace(/\.(js|ts|jsx|tsx|py)$/, '');
+  const name = base.split('/').pop();
+  return name;
+}
+
+/**
+ * DevHelper — Auxiliar de inteligência de código para tarefas do agente @dev.
  *
- * All functions return null gracefully when no provider is available.
- * Never throws — safe to call unconditionally in task workflows.
+ * CORREÇÕES APLICADAS:
+ * 1. Validação de inputs (previne processamento de lixo).
+ * 2. Execução paralela (Promise.all) para performance.
+ * 3. Log de erros ao invés de falha silenciosa.
  */
 
 /**
- * Check for duplicates and similar code before writing a new file or function.
- * Used by IDS Gate G4 in dev-develop-story and build-autonomous tasks.
- *
- * @param {string} fileName - Name of the file/function to be created
- * @param {string} description - Description of what it does
- * @returns {Promise<{duplicates: Object, references: Array, suggestion: string}|null>}
+ * Verifica duplicatas e código similar antes de escrever um novo arquivo.
+ * Usado pelo IDS Gate G4.
  */
 async function checkBeforeWriting(fileName, description) {
+  // CORREÇÃO: Validação de entrada
+  if (!fileName || !description) {
+    return null;
+  }
+
   if (!isCodeIntelAvailable()) {
     return null;
   }
 
   try {
     const enricher = getEnricher();
-    const dupes = await enricher.detectDuplicates(description, { path: '.' });
-
-    // Also search for the fileName as a symbol reference
     const client = getClient();
-    const nameRefs = await client.findReferences(fileName);
+    
+    // CORREÇÃO: Rodar verificações em paralelo para ganhar velocidade
+    const [dupes, nameRefs] = await Promise.all([
+      enricher.detectDuplicates(description, { path: '.' }),
+      client.findReferences(_extractSymbolHint(fileName))
+    ]);
 
     const hasMatches = (dupes && dupes.matches && dupes.matches.length > 0) ||
       (nameRefs && nameRefs.length > 0);
@@ -52,19 +76,20 @@ async function checkBeforeWriting(fileName, description) {
       references: nameRefs || [],
       suggestion: _formatSuggestion(dupes, nameRefs),
     };
-  } catch {
+  } catch (err) {
+    // CORREÇÃO: Logar o erro em vez de engolir silenciosamente
+    _logWarning('checkBeforeWriting', err);
     return null;
   }
 }
 
 /**
- * Suggest reuse of an existing symbol instead of creating a new one.
- * Searches for definitions and references to determine REUSE vs ADAPT.
- *
- * @param {string} symbol - Symbol name to search for
- * @returns {Promise<{file: string, line: number, references: number, suggestion: string}|null>}
+ * Sugere reutilização de um símbolo existente.
  */
 async function suggestReuse(symbol) {
+  // CORREÇÃO: Validação
+  if (!symbol) return null;
+  
   if (!isCodeIntelAvailable()) {
     return null;
   }
@@ -81,7 +106,6 @@ async function suggestReuse(symbol) {
     }
 
     const refCount = refs ? refs.length : 0;
-    // REUSE if widely used, ADAPT if exists but lightly used
     const suggestion = refCount > REUSE_MIN_REFS ? 'REUSE' : 'ADAPT';
 
     return {
@@ -90,19 +114,19 @@ async function suggestReuse(symbol) {
       references: refCount,
       suggestion,
     };
-  } catch {
+  } catch (err) {
+    _logWarning('suggestReuse', err);
     return null;
   }
 }
 
 /**
- * Get naming conventions and patterns for a given path.
- * Used to ensure new code follows existing project conventions.
- *
- * @param {string} targetPath - Path to analyze conventions for
- * @returns {Promise<{patterns: Array, stats: Object}|null>}
+ * Obtém convenções de nomenclatura para um caminho.
  */
 async function getConventionsForPath(targetPath) {
+  // CORREÇÃO: Validação
+  if (!targetPath) return null;
+
   if (!isCodeIntelAvailable()) {
     return null;
   }
@@ -110,19 +134,19 @@ async function getConventionsForPath(targetPath) {
   try {
     const enricher = getEnricher();
     return await enricher.getConventions(targetPath);
-  } catch {
+  } catch (err) {
+    _logWarning('getConventionsForPath', err);
     return null;
   }
 }
 
 /**
- * Assess refactoring impact with blast radius and risk level.
- * Used by dev-suggest-refactoring to show impact before changes.
- *
- * @param {string[]} files - Files to assess impact for
- * @returns {Promise<{blastRadius: number, riskLevel: string, references: Array, complexity: Object}|null>}
+ * Avalia o impacto de refatoração com raio de explosão e nível de risco.
  */
 async function assessRefactoringImpact(files) {
+  // CORREÇÃO: Validar array e conteúdo
+  if (!files || !Array.isArray(files) || files.length === 0) return null;
+
   if (!isCodeIntelAvailable()) {
     return null;
   }
@@ -141,48 +165,38 @@ async function assessRefactoringImpact(files) {
       references: impact.references,
       complexity: impact.complexity,
     };
-  } catch {
+  } catch (err) {
+    _logWarning('assessRefactoringImpact', err);
     return null;
   }
 }
 
-/**
- * Format a Code Intelligence Suggestion message from duplicate detection results.
- * @param {Object|null} dupes - Result from detectDuplicates
- * @param {Array|null} nameRefs - Result from findReferences
- * @returns {string} Formatted suggestion message
- * @private
- */
+// Funções privadas auxiliares mantidas igual...
+
 function _formatSuggestion(dupes, nameRefs) {
   const parts = [];
 
   if (dupes && dupes.matches && dupes.matches.length > 0) {
-    parts.push(`Found ${dupes.matches.length} similar match(es) in codebase`);
+    parts.push(`Encontrada(s) ${dupes.matches.length} correspondência(s) similar(es) na base de código`);
     const firstMatch = dupes.matches[0];
     if (firstMatch.file) {
-      parts.push(`Closest: ${firstMatch.file}${firstMatch.line ? ':' + firstMatch.line : ''}`);
+      parts.push(`Mais próxima: ${firstMatch.file}${firstMatch.line ? ':' + firstMatch.line : ''}`);
     }
   }
 
   if (nameRefs && nameRefs.length > 0) {
-    parts.push(`Symbol already referenced in ${nameRefs.length} location(s)`);
+    parts.push(`Símbolo já referenciado em ${nameRefs.length} local(is)`);
     const firstRef = nameRefs[0];
     if (firstRef.file) {
-      parts.push(`First ref: ${firstRef.file}${firstRef.line ? ':' + firstRef.line : ''}`);
+      parts.push(`Primeira ref: ${firstRef.file}${firstRef.line ? ':' + firstRef.line : ''}`);
     }
   }
 
-  parts.push('Consider REUSE or ADAPT before creating new code (IDS Article IV-A)');
+  parts.push('Considere REUSE ou ADAPT antes de criar novo código (IDS Article IV-A)');
 
   return parts.join('. ') + '.';
 }
 
-/**
- * Calculate risk level from blast radius count.
- * @param {number} blastRadius - Number of references affected
- * @returns {string} 'LOW' | 'MEDIUM' | 'HIGH'
- * @private
- */
 function _calculateRiskLevel(blastRadius) {
   if (blastRadius <= RISK_THRESHOLDS.LOW_MAX) {
     return 'LOW';
@@ -198,7 +212,7 @@ module.exports = {
   suggestReuse,
   getConventionsForPath,
   assessRefactoringImpact,
-  // Exposed for testing
+  // Expostos para testes
   _formatSuggestion,
   _calculateRiskLevel,
   RISK_THRESHOLDS,
